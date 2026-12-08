@@ -39,7 +39,7 @@ class MapPainter extends CustomPainter {
       final alive = aliveBoards.contains(dev);
       final c = p(pos.$1, pos.$2);
       canvas.drawCircle(c, 7, Paint()..color = alive ? Colors.blue : Colors.grey);
-      _text(canvas, 'TH-$dev', c + const Offset(9, -7), 11, Colors.blue.shade900);
+      _text(canvas, 'TH$dev', c + const Offset(9, -7), 11, Colors.blue.shade900);
     });
 
     final e = estimate;

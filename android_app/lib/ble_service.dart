@@ -44,12 +44,20 @@ class BleService {
     if (await FlutterBluePlus.isSupported == false) {
       return 'Thiết bị không hỗ trợ Bluetooth.';
     }
-    if (FlutterBluePlus.adapterStateNow != BluetoothAdapterState.on) {
+    // adapterStateNow is still `unknown` right after launch: wait for the first real state.
+    final state = await FlutterBluePlus.adapterState
+        .firstWhere((s) => s != BluetoothAdapterState.unknown)
+        .timeout(const Duration(seconds: 3), onTimeout: () => BluetoothAdapterState.unknown);
+    if (state != BluetoothAdapterState.on) {
       return 'Hãy bật Bluetooth và Vị trí (GPS) rồi mở lại app.';
     }
 
+    // scanResults re-emits every device's last result on each update: count each packet once.
+    final seen = <DeviceIdentifier, DateTime>{};
     _sub = FlutterBluePlus.scanResults.listen((results) {
       for (final r in results) {
+        if (seen[r.device.remoteId] == r.timeStamp) continue;
+        seen[r.device.remoteId] = r.timeStamp;
         final m = r.advertisementData.manufacturerData[kCompanyId];
         if (m == null) continue; // khong phai board cua minh
         store.onPacket(m, r.rssi);

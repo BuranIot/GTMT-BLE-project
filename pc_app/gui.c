@@ -24,6 +24,48 @@ static void text(const char *t, float x, float y, int size, Color c)
 }
 static struct point pts[MAX_POINTS];
 
+// LSM6DS3 panel: ax/ay/az bars (+-2 g = sensor range), |a|, tilt (firmware formulas), bubble level.
+static void draw_imu(Rectangle r, const struct reading *d)
+{
+    static const char *AX[] = {"ax", "ay", "az"};
+    const Color col[3] = {RED, DARKGREEN, BLUE};
+    const double a[3] = {d->ax, d->ay, d->az};
+
+    GuiGroupBox(r, "LSM6DS3 accelerometer (g)");
+    if (isnan(a[0]) || isnan(a[1]) || isnan(a[2])) {
+        text(d->seq ? "no accel data (board has no LSM6DS3?)" : "waiting for data...",
+             r.x + 12, r.y + 20, 14, GRAY);
+        return;
+    }
+    for (int i = 0; i < 3; i++) {                 // value + bar centred on 0 g
+        float y = r.y + 18 + 46 * i;
+        text(TextFormat("%s %+.2f", AX[i], a[i]), r.x + 12, y, 22, col[i]);
+        Rectangle bar = {r.x + 12, y + 26, r.width - 24, 10};
+        DrawRectangleLinesEx(bar, 1, LIGHTGRAY);
+        float mid = bar.x + bar.width / 2, w = (float)(fmax(-2, fmin(2, a[i])) / 2 * bar.width / 2);
+        DrawRectangleRec((Rectangle){w < 0 ? mid + w : mid, bar.y, fabsf(w), bar.height}, col[i]);
+        DrawLine(mid, bar.y - 2, mid, bar.y + bar.height + 2, GRAY);
+    }
+    const double deg = 57.2957795;
+    double mag = sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    double tx = atan2(a[1], sqrt(a[0] * a[0] + a[2] * a[2])) * deg;   // = firmware angle_x_deg
+    double ty = atan2(-a[0], sqrt(a[1] * a[1] + a[2] * a[2])) * deg;  // = firmware angle_y_deg
+    float y = r.y + 160;
+    text(TextFormat("|a| %.2f g", mag), r.x + 12, y, 18, DARKGRAY);
+    text(TextFormat("tilt X %+.1f deg", tx), r.x + 12, y + 24, 18, DARKGRAY);
+    text(TextFormat("tilt Y %+.1f deg", ty), r.x + 12, y + 48, 18, DARKGRAY);
+
+    Vector2 c = {r.x + r.width / 2, y + 160};     // bubble level: dot moves with ax/ay, clamped to 1 g
+    float R = 70;
+    DrawCircleLinesV(c, R, GRAY);
+    DrawCircleLinesV(c, R / 3, LIGHTGRAY);
+    DrawLine(c.x - R, c.y, c.x + R, c.y, LIGHTGRAY);
+    DrawLine(c.x, c.y - R, c.x, c.y + R, LIGHTGRAY);
+    double bx = fmax(-1, fmin(1, a[0])), by = fmax(-1, fmin(1, a[1]));
+    DrawCircleV((Vector2){c.x + (float)bx * R, c.y - (float)by * R}, 8, ORANGE);
+    text("level", c.x - 18, c.y + R + 6, 12, GRAY);
+}
+
 static const char *fmtv(double v)               // NaN -> "--"
 {
     static char buf[8][16];
@@ -89,7 +131,7 @@ int main(int argc, char **argv)
     if (db_open(argc > 2 ? argv[2] : "data.db")) return 1;
     link_init(argv[1]);
 
-    InitWindow(1000, 720, "EFR32 temperature / humidity monitor");
+    InitWindow(1270, 720, "EFR32 temperature / humidity monitor");
     SetTargetFPS(30);
     GuiSetStyle(DEFAULT, TEXT_SIZE, 16);
     ui_font = LoadFontEx("font.ttf", 32, NULL, 0);   // load big, draw smaller: stays sharp
@@ -116,7 +158,7 @@ int main(int argc, char **argv)
         ClearBackground(GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR)));
 
         // status bar
-        DrawRectangle(0, 0, 1000, 32, Fade(LIGHTGRAY, 0.5f));
+        DrawRectangle(0, 0, 1270, 32, Fade(LIGHTGRAY, 0.5f));
         text(fd >= 0 ? "CONNECTED" : "DISCONNECTED", 10, 8, 18, fd >= 0 ? DARKGREEN : RED);
         text(TextFormat("%s   bad frames: %u   board cfg: %s", argv[1], bad_frames,
                             last_cfg[0] ? last_cfg : "?"), 170, 9, 16, DARKGRAY);
@@ -163,8 +205,10 @@ int main(int argc, char **argv)
             text(TextFormat("%s  %s / %s / %s", NAME[i], fmtv(st.min[i]), fmtv(st.max[i]), fmtv(st.avg[i])),
                      330 + 330 * (i % 2), 522 + 24 * (i / 2), 16, i % 2 ? BLUE : RED);
 
+        draw_imu((Rectangle){1000, 45, 260, 530}, r);
+
         // log
-        GuiGroupBox((Rectangle){10, 590, 980, 120}, "Log");
+        GuiGroupBox((Rectangle){10, 590, 1250, 120}, "Log");
         for (int i = 0; i < LOG_LINES; i++) text(log_line(i), 20, 600 + 18 * i, 14, DARKGRAY);
 
         EndDrawing();

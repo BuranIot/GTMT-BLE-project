@@ -81,13 +81,17 @@ static double check(double v, double lo, double hi)
 static void handle_data(const char *s)
 {
     struct reading r;                        // glibc scanf accepts "nan" for a missing sensor
-    if (sscanf(s, "%d,%u,%lf,%lf,%lf,%lf,%u", &r.dev, &r.seq, &r.t1, &r.h1, &r.t2, &r.h2, &r.period) != 7) {
+    r.ax = r.ay = r.az = NAN;                // only boards with an LSM6DS3 send them
+    int n = sscanf(s, "%d,%u,%lf,%lf,%lf,%lf,%u,%lf,%lf,%lf", &r.dev, &r.seq, &r.t1, &r.h1, &r.t2, &r.h2,
+                   &r.period, &r.ax, &r.ay, &r.az);
+    if (n != 7 && n != 10) {
         bad_frames++;
         log_msg("bad DATA fields: %s", s);
         return;
     }
     r.t1 = check(r.t1, -40, 125); r.h1 = check(r.h1, 0, 100);
     r.t2 = check(r.t2, -40, 125); r.h2 = check(r.h2, 0, 100);
+    r.ax = check(r.ax, -16, 16); r.ay = check(r.ay, -16, 16); r.az = check(r.az, -16, 16);
     last_reading = r;
     log_msg("dev %d #%u  T1 %.2f H1 %.2f  T2 %.2f H2 %.2f  period %u ms",
             r.dev, r.seq, r.t1, r.h1, r.t2, r.h2, r.period);

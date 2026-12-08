@@ -1,8 +1,8 @@
-/// Buoc 3: lam muot RSSI. Moi beacon giu cac mau trong 2 s gan nhat, lay trung vi.
+/// Buoc 3: lam muot RSSI. Moi beacon giu cac mau trong 4 s gan nhat, lay trung vi.
 /// Khong co mau nao trong 5 s -> coi nhu mat.
 library;
 
-const Duration kWindow = Duration(seconds: 2);
+const Duration kWindow = Duration(seconds: 4);
 const Duration kLostAfter = Duration(seconds: 5);
 
 double median(List<int> v) {
@@ -31,7 +31,7 @@ class RssiFilter {
     if (_samples.isNotEmpty) {
       _lastMedian = median(_samples.map((s) => s.$2).toList());
     }
-    // Cua so 2 s trong nhung con trong 5 s: giu gia tri trung vi gan nhat.
+    // Cua so 4 s trong nhung con trong 5 s: giu gia tri trung vi gan nhat.
     return _lastMedian;
   }
 }

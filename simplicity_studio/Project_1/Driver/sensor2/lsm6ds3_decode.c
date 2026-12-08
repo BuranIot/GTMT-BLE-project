@@ -12,6 +12,12 @@ float lsm6ds3_temp_c(const uint8_t buf[2])
   return 25.0f + (float)lsm6ds3_le_s16(buf) / LSM6DS3_TEMP_SENS;
 }
 
+float lsm6ds3_temp_c_for_id(const uint8_t buf[2], uint8_t who_am_i)
+{
+  float sens = (who_am_i == LSM6DS3TRC_WHO_AM_I_VAL) ? LSM6DS3TRC_TEMP_SENS : LSM6DS3_TEMP_SENS;
+  return 25.0f + (float)lsm6ds3_le_s16(buf) / sens;
+}
+
 void lsm6ds3_decode_accel_tilt(const uint8_t buf[6], lsm6ds3_imu_t *out)
 {
   if (out == NULL) {
@@ -32,5 +38,5 @@ void lsm6ds3_decode_accel_tilt(const uint8_t buf[6], lsm6ds3_imu_t *out)
 
 int lsm6ds3_who_am_i_ok(uint8_t val)
 {
-  return val == LSM6DS3_WHO_AM_I_VAL;
+  return val == LSM6DS3_WHO_AM_I_VAL || val == LSM6DS3TRC_WHO_AM_I_VAL;
 }

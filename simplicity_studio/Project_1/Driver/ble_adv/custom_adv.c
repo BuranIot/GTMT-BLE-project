@@ -22,6 +22,15 @@ static uint16_t temp_x100(float v)
   return (uint16_t)(int16_t)lroundf(v * 100.0f);
 }
 
+/* g -> mg; missing or out of range -> 0x7FFF */
+static uint16_t accel_mg(float v)
+{
+  if (isnan(v) || v < -32.0f || v > 32.0f) {
+    return 0x7FFFu;
+  }
+  return (uint16_t)(int16_t)lroundf(v * 1000.0f);
+}
+
 static uint16_t hum_x100(float v)
 {
   if (isnan(v) || v < 0.0f || v > 655.0f) {
@@ -36,24 +45,18 @@ uint8_t th_adv_build(uint8_t out[TH_ADV_MAX_LEN], const th_adv_values_t *v)
 
   *p++ = 0x02; *p++ = 0x01; *p++ = 0x06;              /* flags: LE general discoverable, no BR/EDR */
 
-  char name[8];
-  int n = snprintf(name, sizeof name, "TH-%u", v->dev_id);   /* "TH-1".."TH-255" */
-  *p++ = (uint8_t)(n + 1);
-  *p++ = 0x09;                                        /* complete local name */
-  memcpy(p, name, (size_t)n);
-  p += n;
-
   uint16_t t1 = temp_x100(v->t1), h1 = hum_x100(v->h1);
   uint16_t t2 = temp_x100(v->t2), h2 = hum_x100(v->h2);
   uint8_t status = 0;
   if (t1 != 0x7FFFu || h1 != 0xFFFFu) {
     status |= 0x01u;
   }
-  if (t2 != 0x7FFFu || h2 != 0xFFFFu) {
+  uint16_t ax = accel_mg(v->ax), ay = accel_mg(v->ay), az = accel_mg(v->az);
+  if (t2 != 0x7FFFu || h2 != 0xFFFFu || az != 0x7FFFu) {
     status |= 0x02u;
   }
 
-  *p++ = 0x11;                                        /* 1 type byte + 16 payload bytes */
+  *p++ = 0x17;                                        /* 1 type + 2 company + 20 payload bytes */
   *p++ = 0xFF;                                        /* manufacturer specific data */
   p = put16(p, TH_ADV_COMPANY_ID);
   *p++ = TH_ADV_VER;
@@ -63,8 +66,19 @@ uint8_t th_adv_build(uint8_t out[TH_ADV_MAX_LEN], const th_adv_values_t *v)
   p = put16(p, h1);
   p = put16(p, t2);
   p = put16(p, h2);
+  p = put16(p, ax);
+  p = put16(p, ay);
+  p = put16(p, az);
   *p++ = (uint8_t)v->txcal;
   *p++ = status;
 
-  return (uint8_t)(p - out);                          /* 3 + (2+name) + 18 <= 29 */
+  return (uint8_t)(p - out);                          /* 3 + 24 = 27 */
+}
+
+uint8_t th_adv_build_name(uint8_t out[TH_ADV_MAX_LEN], uint8_t dev_id)
+{
+  int n = snprintf((char *)&out[2], TH_ADV_MAX_LEN - 2, "TH%u", dev_id);   /* "TH1".."TH255" */
+  out[0] = (uint8_t)(n + 1);
+  out[1] = 0x09;                                      /* complete local name */
+  return (uint8_t)(n + 2);
 }

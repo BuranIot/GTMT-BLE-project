@@ -3,11 +3,11 @@
 
 #include "lsm6ds3_decode.h"
 
-/* Sensor 2: IMU LSM6DS3 (SPI Mode 3 qua USART2).
+/* Sensor 2: IMU LSM6DS3 / LSM6DS3TR-C (SPI Mode 3 qua USART2, dung chung voi LCD).
  *
  * Ma tra ve:
  *    0  OK
- *   -1  loi bus SPI / sai WHO_AM_I (!= 0x69) / rut day / timeout
+ *   -1  loi bus SPI / sai WHO_AM_I (khong phai 0x69/0x6A) / rut day / timeout
  *
  * Luu y: LSM6DS3 khong co do am, nen sensor2_read() gan *rh = NAN.
  * Dung them sensor2_read_imu() de lay gia toc (g) va goc nghieng (do).

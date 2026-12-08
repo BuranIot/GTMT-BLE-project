@@ -103,14 +103,14 @@ class _HomePageState extends State<HomePage> {
     String f(double? v, String u) => v == null ? '--' : '${v.toStringAsFixed(1)} $u';
 
     if (b == null) {
-      return Card(child: ListTile(title: Text('TH-$dev'), subtitle: const Text('Chưa thấy')));
+      return Card(child: ListTile(title: Text('TH$dev'), subtitle: const Text('Chưa thấy')));
     }
     final ago = now.difference(b.last).inMilliseconds / 1000;
     final lost = rssi == null;
     return Card(
       color: lost ? Colors.grey.shade200 : null,
       child: ListTile(
-        title: Text('TH-$dev${lost ? "  (mất tín hiệu)" : ""}'),
+        title: Text('TH$dev${lost ? "  (mất tín hiệu)" : ""}'),
         subtitle: Text(
           'Cảm biến 1: T ${f(b.t1, "°C")}  H ${f(b.h1, "%")}\n'
           'Cảm biến 2: T ${f(b.t2, "°C")}  H ${f(b.h2, "%")}\n'

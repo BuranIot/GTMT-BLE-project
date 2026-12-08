@@ -34,8 +34,10 @@
 #include "Driver/uart/uart.h"
 #include "Driver/sensor1/sensor1.h"
 #include "Driver/sensor2/sensor2.h"
+#include "Driver/dht11/dht11.h"
 #include "Driver/i2c/i2c.h"
 #include "Driver/ble_adv/custom_adv.h"
+#include "Driver/lcd/app_lcd.h"
 #include "app_config.h"
 #include "sl_sleeptimer.h"
 #include "sl_power_manager.h"
@@ -46,7 +48,28 @@
 #include <string.h>
 
 #define HB_PERIOD_MS    1000   // $HB every 1 s (PC reconnects after 3 s without one)
-#define SENSOR2_ENABLED 1   // sensor2 = LSM6DS3 over SPI (USART2)
+// ===== Board to build: set to 1, 2 or 3 before building each board's firmware =====
+//   TH1: AHT30 (I2C, sensor 1) + LSM6DS3 (SPI, sensor 2)
+//   TH2: AHT30 (I2C, sensor 1)
+//   TH3: DHT11 (1-wire on PC01/EXP6, sensor 2)
+// The device id is fixed by this number ($SET,DEVID only lasts until the next reset).
+#define BOARD_ID 1
+
+#if BOARD_ID == 1
+#define HAS_AHT     1
+#define HAS_LSM6DS3 1
+#define HAS_DHT11   0
+#elif BOARD_ID == 2
+#define HAS_AHT     1
+#define HAS_LSM6DS3 0
+#define HAS_DHT11   0
+#elif BOARD_ID == 3
+#define HAS_AHT     0
+#define HAS_LSM6DS3 0
+#define HAS_DHT11   1   // uses PC01, the LSM6DS3 MISO pin: never both on one board
+#else
+#error "BOARD_ID must be 1, 2 or 3"
+#endif
 
 // The advertising set handle allocated from Bluetooth stack.
 static uint8_t advertising_set_handle = 0xff;
@@ -55,7 +78,7 @@ static sl_sleeptimer_timer_handle_t tick_timer;
 static volatile bool tick_due = false;
 // Settings changed by $SET from the PC (ranges: HuongDan/00_GIAO_UOC_CHUNG.md section 3).
 static uint32_t period_ms = 2000;   // $DATA period (rounded up to whole HB ticks)
-static uint8_t  dev_id = 1;
+static uint8_t  dev_id = BOARD_ID;
 static uint8_t  filter_mode = 0;    // 0 none, 1 moving average, 2 median
 static uint8_t  fields = 0x0F;      // bit0 t1, bit1 h1, bit2 t2, bit3 h2
 static uint32_t adv_int_ms = 100;
@@ -70,7 +93,9 @@ static uint8_t rx_len;
 static bool    rx_overflow;
 static uint32_t elapsed_ms = 0;
 static uint32_t seq = 0;
+#if HAS_AHT
 static int s1_start_r = -1;         // result of the last sensor1_start()
+#endif
 volatile int s1_last_r = 99;        // last sensor1 result, read it with the debugger
 
 // Runs in interrupt context: only set a flag and wake the main loop.
@@ -96,7 +121,7 @@ static void fmt_x100(char *out, size_t n, float v)
 // Send "$BODY*CS\n", CS = XOR of every byte of BODY.
 static void send_frame(const char *body)
 {
-  char buf[96];
+  char buf[128];
   uint8_t cs = 0;
   for (const char *c = body; *c; c++) {
     cs ^= (uint8_t)*c;
@@ -145,16 +170,30 @@ static float filter_value(int ch, float v)
 
 // Put the latest values into the advertising packet (spec section 4).
 // The set keeps the data, so restarting advertising later reuses it.
-static void set_adv_data(float t1, float h1, float t2, float h2)
+static void set_adv_data(float t1, float h1, float t2, float h2, float ax, float ay, float az)
 {
   if (advertising_set_handle == 0xff) {
     return;
   }
-  th_adv_values_t v = { dev_id, (uint16_t)seq, t1, h1, t2, h2, (int8_t)tx_cal };
+  th_adv_values_t v = { dev_id, (uint16_t)seq, t1, h1, t2, h2, ax, ay, az, (int8_t)tx_cal };
   uint8_t pkt[TH_ADV_MAX_LEN];
   uint8_t len = th_adv_build(pkt, &v);
   sl_status_t sc = sl_bt_legacy_advertiser_set_data(advertising_set_handle,
                                                     sl_bt_advertiser_advertising_data_packet,
+                                                    len, pkt);
+  app_assert_status(sc);
+}
+
+// Name "TH<dev_id>" goes in the scan response (no room left in the advertising data).
+static void set_scan_rsp_name(void)
+{
+  if (advertising_set_handle == 0xff) {
+    return;
+  }
+  uint8_t pkt[TH_ADV_MAX_LEN];
+  uint8_t len = th_adv_build_name(pkt, dev_id);
+  sl_status_t sc = sl_bt_legacy_advertiser_set_data(advertising_set_handle,
+                                                    sl_bt_advertiser_scan_response_packet,
                                                     len, pkt);
   app_assert_status(sc);
 }
@@ -218,6 +257,7 @@ static void handle_line(char *line)
     apply_adv_interval();
   } else if (strcmp(key, "DEVID") == 0 && v >= 1 && v <= 255) {
     dev_id = (uint8_t)v;
+    set_scan_rsp_name();
   } else if (strcmp(key, "TXCAL") == 0 && v >= -100 && v <= 0) {
     tx_cal = (int)v;
   } else {
@@ -258,7 +298,7 @@ void uart_rx_line_hook(void)
   app_proceed();
 }
 
-static void send_data(float t1, float h1, float t2, float h2)
+static void send_data(float t1, float h1, float t2, float h2, float ax, float ay, float az)
 {
   float v[4] = { t1, h1, t2, h2 };
   for (int i = 0; i < 4; i++) {
@@ -269,15 +309,20 @@ static void send_data(float t1, float h1, float t2, float h2)
   }
   t1 = v[0]; h1 = v[1]; t2 = v[2]; h2 = v[3];
 
-  char body[80], a[12], b[12], c[12], d[12];
+  // Spec fields, then the optional accel ax,ay,az in g (nan without an LSM6DS3).
+  char body[120], a[12], b[12], c[12], d[12], x[12], y[12], z[12];
   fmt_x100(a, sizeof a, t1);
   fmt_x100(b, sizeof b, h1);
   fmt_x100(c, sizeof c, t2);
   fmt_x100(d, sizeof d, h2);
-  snprintf(body, sizeof body, "DATA,%u,%lu,%s,%s,%s,%s,%lu",
-           dev_id, (unsigned long)++seq, a, b, c, d, (unsigned long)period_ms);
+  fmt_x100(x, sizeof x, ax);
+  fmt_x100(y, sizeof y, ay);
+  fmt_x100(z, sizeof z, az);
+  snprintf(body, sizeof body, "DATA,%u,%lu,%s,%s,%s,%s,%lu,%s,%s,%s",
+           dev_id, (unsigned long)++seq, a, b, c, d, (unsigned long)period_ms, x, y, z);
   send_frame(body);
-  set_adv_data(t1, h1, t2, h2);
+  set_adv_data(t1, h1, t2, h2, ax, ay, az);
+  app_lcd_render(dev_id, t1, h1, t2, h2, az, period_ms);
 }
 
 // Wiring diagnostics, printed once at boot as plain text (the PC app ignores these lines).
@@ -285,9 +330,11 @@ static void send_data(float t1, float h1, float t2, float h2)
 #define DIAG_AT_BOOT 1
 static void diag_buses(void)
 {
-  char line[96];
-  uart_send_string("\r\n=== CHAN DOAN BUS ===\r\n");
+  char line[160];
+  snprintf(line, sizeof line, "\r\n=== CHAN DOAN BUS (TH%u) ===\r\n", (unsigned)BOARD_ID);
+  uart_send_string(line);
 
+#if HAS_AHT
   i2c_init();
   // I2C idle: both lines must read 1 (pull-ups). 0 = shorted to GND or sensor unpowered.
   int scl = (int)GPIO_PinInGet(gpioPortB, 0);
@@ -301,7 +348,7 @@ static void diag_buses(void)
     for (uint8_t a = 0x08; a <= 0x77; a++) {
       uint8_t b;
       if (i2c_read(a, &b, 1) == i2cTransferDone) {
-        snprintf(line, sizeof line, "I2C: thiet bi tai 0x%02X%s\r\n", a, a == 0x38 ? " (AHT20)" : "");
+        snprintf(line, sizeof line, "I2C: thiet bi tai 0x%02X%s\r\n", a, a == 0x38 ? " (AHT20/AHT30)" : "");
         uart_send_string(line);
         found++;
       }
@@ -310,13 +357,44 @@ static void diag_buses(void)
       uart_send_string("I2C: khong co thiet bi nao tra ACK (kiem tra nguon, SCL/SDA dao, day dut)\r\n");
     }
   }
+#endif
 
+#if HAS_LSM6DS3
   // LSM6DS3 over SPI: raw WHO_AM_I (0x69 LSM6DS3, 0x6A LSM6DS3TR-C, 0xFF nothing on MISO).
   uint8_t who = 0;
   int r = sensor2_who_am_i_raw(&who);
   snprintf(line, sizeof line, "LSM6DS3 WHO_AM_I: r=%d raw=0x%02X %s\r\n", r, who,
-           (r == 0 && who == 0x69) ? "OK" : "<- kiem tra nguon, SDO->EXP6, CS->EXP11");
+           (r == 0 && lsm6ds3_who_am_i_ok(who)) ? "OK" : "<- kiem tra nguon, SDO->EXP6, CS->EXP11");
   uart_send_string(line);
+#endif
+#if HAS_DHT11
+  // One test read. r: 0 OK, -1 missing edges, -2 checksum. edges 0 = no answer at all.
+  (void)dht11_init();
+  int idle = (int)GPIO_PinInGet(gpioPortC, 1);
+  float t = NAN, h = NAN;
+  int r = dht11_read(&t, &h);
+  int edges = dht11_edges();
+  char ts[12], hs[12];
+  fmt_x100(ts, sizeof ts, t);
+  fmt_x100(hs, sizeof hs, h);
+  snprintf(line, sizeof line, "DHT11 PC01/EXP6: idle=%d r=%d edges=%d/42 T=%s H=%s %s\r\n",
+           idle, r, edges, ts, hs,
+           r == 0 ? "OK"
+           : !idle ? "<- DATA bi keo xuong (sai chan / chap GND)"
+           : edges == 0 ? "<- khong phan hoi: nguon 3V3, DATA->EXP6"
+           : "<- thieu canh/sai checksum: them tro 4.7k DATA->3V3, day ngan");
+  uart_send_string(line);
+  if (r != 0 && edges > 2) {   // bit times in us: ~77 = 0, ~120 = 1, threshold 100
+    for (int i = 0; i < 40; i += 10) {
+      int n = snprintf(line, sizeof line, "  bit %2d-%2d us:", i, i + 9);
+      for (int k = i; k < i + 10; k++) {
+        n += snprintf(line + n, sizeof line - (size_t)n, " %d", dht11_bit_us(k));
+      }
+      snprintf(line + n, sizeof line - (size_t)n, "\r\n");
+      uart_send_string(line);
+    }
+  }
+#endif
   uart_send_string("=====================\r\n\r\n");
 }
 
@@ -336,17 +414,27 @@ void app_init(void)
   filter_mode = g_app_cfg.filter_mode;
   fields      = g_app_cfg.fields_mask;
   adv_int_ms  = g_app_cfg.adv_interval_ms;
-  dev_id      = g_app_cfg.device_id;
+  dev_id      = BOARD_ID;   // fixed by the build, not by NVM3
   tx_cal      = g_app_cfg.tx_power_1m;
 
+  // On-board LCD shares USART2 with the LSM6DS3: see Driver/lcd/app_lcd.c.
+  if (app_lcd_init() != 0) {
+    uart_send_string("LCD init failed\r\n");
+  }
+
   // Init errors show up later as nan in $DATA; no free-text lines (the PC drops them as bad frames).
+#if HAS_AHT
   (void)sensor1_init();
-#if SENSOR2_ENABLED
+  // AHT20/AHT30 needs 80 ms per measurement: start now, read on a later tick, start again.
+  s1_start_r = sensor1_start();
+#endif
+#if HAS_LSM6DS3
   (void)sensor2_init();
 #endif
+#if HAS_DHT11 && !DIAG_AT_BOOT
+  (void)dht11_init();   // otherwise already done by diag_buses()
+#endif
 
-  // AHT20 needs 80 ms per measurement: start now, read on a later tick, start again.
-  s1_start_r = sensor1_start();
   sl_sleeptimer_start_periodic_timer_ms(&tick_timer, HB_PERIOD_MS, tick_cb, NULL, 0, 0);
 }
 
@@ -362,19 +450,31 @@ void app_process_action(void)
       elapsed_ms += HB_PERIOD_MS;
       if (elapsed_ms >= period_ms) {
         elapsed_ms = 0;
-        float t1 = NAN, h1 = NAN, t2 = NAN, h2 = NAN;
+        float t1 = NAN, h1 = NAN, t2 = NAN, h2 = NAN;   // missing sensor = nan
+        float ax = NAN, ay = NAN, az = NAN;
 
+#if HAS_AHT
         s1_last_r = (s1_start_r != 0) ? s1_start_r : sensor1_read(&t1, &h1);
         if (s1_last_r != 0) {
           t1 = h1 = NAN;
         }
         s1_start_r = sensor1_start();
-#if SENSOR2_ENABLED
-        if (sensor2_read(&t2, &h2) != 0) {
+#endif
+#if HAS_DHT11
+        if (dht11_read(&t2, &h2) != 0) {
           t2 = h2 = NAN;
         }
 #endif
-        send_data(t1, h1, t2, h2);
+#if HAS_LSM6DS3   // no humidity: h2 stays nan
+        lsm6ds3_imu_t imu;
+        if (sensor2_read_imu(&imu) == 0) {
+          t2 = imu.temp_c;
+          ax = imu.ax_g;
+          ay = imu.ay_g;
+          az = imu.az_g;
+        }
+#endif
+        send_data(t1, h1, t2, h2, ax, ay, az);
       }
     }
   }
@@ -399,8 +499,14 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
       sc = sl_bt_advertiser_create_set(&advertising_set_handle);
       app_assert_status(sc);
 
-      // Our own packet (name TH-n + sensor data); no measurement yet, so all values missing.
-      set_adv_data(NAN, NAN, NAN, NAN);
+      // Fixed TX power (0.1 dBm units) so TXCAL stays valid for RSSI positioning (Câu 2).
+      int16_t tx_set;
+      sc = sl_bt_advertiser_set_tx_power(advertising_set_handle, 0, &tx_set);
+      app_assert_status(sc);
+
+      // Our own packet (sensor data + name TH<n> in the scan response); no measurement yet.
+      set_adv_data(NAN, NAN, NAN, NAN, NAN, NAN, NAN);
+      set_scan_rsp_name();
 
       // Advertising interval from $SET,ADVINT (default 100 ms).
       sc = sl_bt_advertiser_set_timing(

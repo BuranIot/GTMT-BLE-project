@@ -4,6 +4,9 @@
  *   - USART0: UART VCOM (PA05 TX, PA06 RX, PD04 VCOM_ENABLE) - Lab 1/2
  *   - I2C0  : AHT20     (PB00 SCL, PB01 SDA)                  - Lab 2
  *   - USART2: LSM6DS3   (PC00 MOSI, PC01 MISO, PC02 CLK, PD02 CS)
+ *
+ * USART2/PC00/PC02 are shared with the on-board memory LCD (mode 0, CS PC03).
+ * Every sensor transfer sets mode 3 again; the LCD sets mode 0 again before it draws.
  */
 
 #include "sensor2.h"
@@ -43,6 +46,20 @@ void sensor2_test_corrupt(int enable) { s_corrupt = enable; }
 static void cs_low(void)  { GPIO_PinOutClear(LSM6DS3_CS_PORT, LSM6DS3_CS_PIN); }
 static void cs_high(void) { GPIO_PinOutSet(LSM6DS3_CS_PORT, LSM6DS3_CS_PIN); }
 
+/* GPIO routes are not touched by USART_InitSync on series 2. */
+static void spi_mode3(void)
+{
+  USART_InitSync_TypeDef init = USART_INITSYNC_DEFAULT;
+  init.enable    = usartEnable;
+  init.baudrate  = LSM6DS3_SPI_BITRATE;
+  init.databits  = usartDatabits8;
+  init.master    = true;
+  init.msbf      = true;
+  init.clockMode = usartClockMode3;   /* SPI mode 3: CPOL=1, CPHA=1 */
+  init.autoCsEnable = false;
+  USART_InitSync(LSM6DS3_USART, &init);
+}
+
 static void spi_rx_flush(void)
 {
   while (LSM6DS3_USART->STATUS & USART_STATUS_RXDATAV) {
@@ -76,6 +93,7 @@ static int spi_txrx(uint8_t tx, uint8_t *rx)
 
 static int reg_write(uint8_t reg, uint8_t val)
 {
+  spi_mode3();
   spi_rx_flush();
   cs_low();
   int r = spi_txrx((uint8_t)(reg & 0x7Fu), NULL);
@@ -88,6 +106,7 @@ static int reg_write(uint8_t reg, uint8_t val)
 
 static int reg_read(uint8_t reg, uint8_t *buf, uint16_t len)
 {
+  spi_mode3();
   spi_rx_flush();
   cs_low();
   int r = spi_txrx((uint8_t)(reg | LSM6DS3_SPI_READ_BIT), NULL);
@@ -113,15 +132,7 @@ static void spi_hw_init(void)
   GPIO_PinModeSet(LSM6DS3_CLK_PORT,  LSM6DS3_CLK_PIN,  gpioModePushPull, 1);
   GPIO_PinModeSet(LSM6DS3_CS_PORT,   LSM6DS3_CS_PIN,   gpioModePushPull, 1);
 
-  USART_InitSync_TypeDef init = USART_INITSYNC_DEFAULT;
-  init.enable    = usartEnable;
-  init.baudrate  = LSM6DS3_SPI_BITRATE;
-  init.databits  = usartDatabits8;
-  init.master    = true;
-  init.msbf      = true;
-  init.clockMode = usartClockMode3;   /* SPI mode 3: CPOL=1, CPHA=1 */
-  init.autoCsEnable = false;
-  USART_InitSync(LSM6DS3_USART, &init);
+  spi_mode3();
 
   GPIO->USARTROUTE[LSM6DS3_USART_NUM].TXROUTE =
     ((uint32_t)LSM6DS3_MOSI_PORT << _GPIO_USART_TXROUTE_PORT_SHIFT)
@@ -150,6 +161,7 @@ int sensor2_who_am_i_raw(uint8_t *who)
 int sensor2_spi_loopback(uint8_t tx, uint8_t *rx)
 {
   spi_hw_init();
+  spi_mode3();
   spi_rx_flush();
   return spi_txrx(tx, rx);
 }
@@ -178,7 +190,7 @@ int sensor2_gpio_loopback(int which)
   return res;
 }
 
-static int check_who_am_i(void)
+static int check_who_am_i(uint8_t *who_out)
 {
   uint8_t who = 0;
   if (reg_read(LSM6DS3_REG_WHO_AM_I, &who, 1) != 0) {
@@ -186,6 +198,9 @@ static int check_who_am_i(void)
   }
   if (s_corrupt) {
     who ^= 0x01u;
+  }
+  if (who_out != NULL) {
+    *who_out = who;
   }
   return lsm6ds3_who_am_i_ok(who) ? 0 : -1;
 }
@@ -195,7 +210,7 @@ int sensor2_init(void)
   spi_hw_init();
   sl_sleeptimer_delay_millisecond(20);
 
-  if (check_who_am_i() != 0) {
+  if (check_who_am_i(NULL) != 0) {
     s_sensor_ok = false;
     return -1;
   }
@@ -224,7 +239,8 @@ int sensor2_read_imu(lsm6ds3_imu_t *imu)
   if (imu == NULL) {
     return -1;
   }
-  if (check_who_am_i() != 0) {
+  uint8_t who = 0;
+  if (check_who_am_i(&who) != 0) {
     s_sensor_ok = false;
     return -1;
   }
@@ -243,7 +259,7 @@ int sensor2_read_imu(lsm6ds3_imu_t *imu)
     return -1;
   }
 
-  imu->temp_c = lsm6ds3_temp_c(tbuf);
+  imu->temp_c = lsm6ds3_temp_c_for_id(tbuf, who);
   lsm6ds3_decode_accel_tilt(abuf, imu);
   return 0;
 }
