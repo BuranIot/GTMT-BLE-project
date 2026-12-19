@@ -2,13 +2,14 @@
 #define PROTO_H
 
 // Frames: $BODY*CS\n, CS = XOR of BODY bytes as 2 hex digits.
-//   board -> PC: $DATA,dev,seq,t1,h1,t2,h2,period_ms   $HB   $ACK,...   $NAK,...   $CFG,...
+//   board -> PC: $DATA,dev,seq,t1,h1,t2,h2,period_ms[,ax,ay,az]   $HB   $ACK,...   $NAK,...   $CFG,...
 //   PC -> board: $SET,KEY,value   $GET
 
 struct reading {
     int dev;
     unsigned seq, period;          // seq 0 = nothing received yet
     double t1, h1, t2, h2;         // NaN = missing/invalid
+    double ax, ay, az;             // LSM6DS3 accel in g, NaN if not sent (optional fields)
 };
 
 extern unsigned bad_frames;        // frames dropped this session
